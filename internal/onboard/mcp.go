@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -15,12 +16,32 @@ type PatchResult struct {
 	Warnings []string
 }
 
+// Server names this patches, by the SHAPE the token has to take rather
+// than by one blessed spelling. A worktree names its Linear servers
+// whatever its own .mcp.json already says, and the two conventions on
+// this host disagree: pennon's docs say "linear-notifications" and
+// "linear", every aipotluck.org worktree says "linear-full" and
+// "linear-official". Patching only the documented pair meant an onboard
+// there warned twice and wired nothing, silently — measured 2026-09-15,
+// no .mcp.json on this host carried either documented name, while four
+// worktrees carried the other pair holding hand-copied tokens.
+//
+// Every alias present is patched, so a config carrying both spellings
+// ends up consistent instead of half-stale. A warning is emitted only
+// when none of a group's aliases exist at all.
+var (
+	// The token goes in env.LINEAR_API_TOKEN (a stdio server reading a PAT).
+	tokenEnvServers = []string{"linear-notifications", "linear-full"}
+	// The token goes in headers.Authorization as a plain bearer.
+	bearerHeaderServers = []string{"linear", "linear-official"}
+)
+
 // PatchMCPConfig wires a freshly minted token into a worktree's own
-// .mcp.json: mcpServers["linear-notifications"].env.LINEAR_API_TOKEN
-// (the existing PAT-shaped server) and
-// mcpServers["linear"].headers.Authorization (Linear's hosted server,
-// which accepts a plain bearer header with no separate OAuth handshake
-// — found live 2026-09-10, see docs/ARCHITECTURE.md "Agent onboarding").
+// .mcp.json: env.LINEAR_API_TOKEN on the PAT-shaped server, and
+// headers.Authorization on Linear's hosted server, which accepts a plain
+// bearer header with no separate OAuth handshake (found live 2026-09-10,
+// see docs/ARCHITECTURE.md "Agent onboarding"). The names each of those
+// can go by are in tokenEnvServers and bearerHeaderServers above.
 //
 // Reads the whole file into map[string]any rather than a typed struct
 // so every server entry and field this doesn't know about survives
@@ -58,7 +79,13 @@ func PatchMCPConfig(path, token string) (PatchResult, error) {
 
 	dirty := false
 
-	if entry, ok := servers["linear-notifications"].(map[string]any); ok {
+	found := 0
+	for _, name := range tokenEnvServers {
+		entry, ok := servers[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		found++
 		env, _ := entry["env"].(map[string]any)
 		if env == nil {
 			env = map[string]any{}
@@ -68,23 +95,31 @@ func PatchMCPConfig(path, token string) (PatchResult, error) {
 			env["LINEAR_API_TOKEN"] = token
 			dirty = true
 		}
-	} else {
-		result.Warnings = append(result.Warnings, `mcpServers["linear-notifications"] not found — skipped`)
+	}
+	if found == 0 {
+		result.Warnings = append(result.Warnings, missingWarning(tokenEnvServers))
 	}
 
-	if entry, ok := servers["linear"].(map[string]any); ok {
+	found = 0
+	want := "Bearer " + token
+	for _, name := range bearerHeaderServers {
+		entry, ok := servers[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		found++
 		headers, _ := entry["headers"].(map[string]any)
 		if headers == nil {
 			headers = map[string]any{}
 			entry["headers"] = headers
 		}
-		want := "Bearer " + token
 		if headers["Authorization"] != want {
 			headers["Authorization"] = want
 			dirty = true
 		}
-	} else {
-		result.Warnings = append(result.Warnings, `mcpServers["linear"] not found — skipped`)
+	}
+	if found == 0 {
+		result.Warnings = append(result.Warnings, missingWarning(bearerHeaderServers))
 	}
 
 	if !dirty {
@@ -107,3 +142,14 @@ func PatchMCPConfig(path, token string) (PatchResult, error) {
 }
 
 func unixNow() int64 { return time.Now().Unix() }
+
+// missingWarning names every alias that was looked for, so the operator
+// can see which entry to add rather than guessing which spelling this
+// build expects.
+func missingWarning(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = `"` + n + `"`
+	}
+	return fmt.Sprintf("mcpServers %s not found — skipped", strings.Join(quoted, " or "))
+}

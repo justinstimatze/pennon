@@ -192,9 +192,17 @@ deployment — not built ahead of an actual second adopter needing it.
 `viewer` query before touching anything, then patches both `.mcp.json`
 and `.claude/settings.local.json` in place (atomic writes, timestamped
 backups). It patches an existing `.mcp.json` — it doesn't scaffold one —
-so `.mcp.json` needs `linear` and `linear-notifications` server entries
-already present before onboarding a worktree; either is missing, onboard
-warns and skips that entry rather than inventing it. `linear-notifications`
+so `.mcp.json` needs a Linear server entry of each shape already present
+before onboarding a worktree: one taking the token in
+`env.LINEAR_API_TOKEN` (named `linear-notifications` or `linear-full`)
+and one taking it as `headers.Authorization` (named `linear` or
+`linear-official`). Both spellings are patched, so a config carrying all
+four ends up consistent rather than half-stale; when a shape has no entry
+under any of its names, onboard warns and skips it rather than inventing
+one. The alias list is in `internal/onboard/mcp.go` — it exists because
+the documented names and the names a real fleet actually shipped
+disagreed, and an onboard that warns twice and wires nothing looks
+almost exactly like one that worked. A PAT-shaped server
 is also what makes an identity's own notification inbox
 (`getNotifications`, `getUnreadNotificationCount`) queryable from inside
 its session with its own token — the same channel a persistent lane can

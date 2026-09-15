@@ -74,6 +74,102 @@ func TestPatchMCPConfig_SetsBothTokens(t *testing.T) {
 	}
 }
 
+// The aliased spelling is not a hypothetical: it is what every
+// aipotluck.org worktree actually ships, and before this case existed an
+// onboard there warned twice and wired nothing while reporting success
+// on the settings half. A fixture using the documented names could never
+// express that failure.
+func TestPatchMCPConfig_PatchesAliasedServerNames(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir, ".mcp.json", `{
+  "mcpServers": {
+    "axiom": {"type": "http", "url": "https://mcp.axiom.co/mcp"},
+    "linear-full": {"type": "stdio", "command": "npx", "env": {"LINEAR_API_TOKEN": "someone-elses-pat"}},
+    "linear-official": {"type": "http", "url": "https://mcp.linear.app/mcp"}
+  }
+}`)
+
+	result, err := PatchMCPConfig(path, "new-token")
+	if err != nil {
+		t.Fatalf("PatchMCPConfig: %v", err)
+	}
+	if !result.Changed {
+		t.Error("Changed = false, want true")
+	}
+	if len(result.Warnings) != 0 {
+		t.Errorf("Warnings = %v, want none — both aliases are present", result.Warnings)
+	}
+
+	var cfg map[string]any
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	servers := cfg["mcpServers"].(map[string]any)
+
+	full := servers["linear-full"].(map[string]any)
+	if got := full["env"].(map[string]any)["LINEAR_API_TOKEN"]; got != "new-token" {
+		t.Errorf("linear-full token = %v, want new-token", got)
+	}
+
+	official := servers["linear-official"].(map[string]any)
+	headers, ok := official["headers"].(map[string]any)
+	if !ok {
+		t.Fatal("linear-official.headers was not created")
+	}
+	if got := headers["Authorization"]; got != "Bearer new-token" {
+		t.Errorf("linear-official.headers.Authorization = %v, want Bearer new-token", got)
+	}
+	if _, ok := servers["axiom"]; !ok {
+		t.Error("unrelated server entry was dropped")
+	}
+}
+
+// A config carrying both spellings must end up consistent. Patching only
+// the first match would leave the other holding a stale token that still
+// authenticates as whoever last held it.
+func TestPatchMCPConfig_PatchesEveryAliasPresent(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir, ".mcp.json", `{
+  "mcpServers": {
+    "linear-notifications": {"env": {"LINEAR_API_TOKEN": "stale"}},
+    "linear-full": {"env": {"LINEAR_API_TOKEN": "stale"}},
+    "linear": {"headers": {"Authorization": "Bearer stale"}},
+    "linear-official": {"headers": {"Authorization": "Bearer stale"}}
+  }
+}`)
+
+	if _, err := PatchMCPConfig(path, "fresh"); err != nil {
+		t.Fatalf("PatchMCPConfig: %v", err)
+	}
+
+	var cfg map[string]any
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	servers := cfg["mcpServers"].(map[string]any)
+
+	for _, name := range []string{"linear-notifications", "linear-full"} {
+		entry := servers[name].(map[string]any)
+		if got := entry["env"].(map[string]any)["LINEAR_API_TOKEN"]; got != "fresh" {
+			t.Errorf("%s token = %v, want fresh", name, got)
+		}
+	}
+	for _, name := range []string{"linear", "linear-official"} {
+		entry := servers[name].(map[string]any)
+		if got := entry["headers"].(map[string]any)["Authorization"]; got != "Bearer fresh" {
+			t.Errorf("%s Authorization = %v, want Bearer fresh", name, got)
+		}
+	}
+}
+
 func TestPatchMCPConfig_NoopWhenAlreadyCorrect(t *testing.T) {
 	dir := t.TempDir()
 	path := writeFixture(t, dir, ".mcp.json", `{
