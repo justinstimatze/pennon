@@ -212,6 +212,19 @@ in Claude Code, and checking Linear team membership (a freshly minted
 identity starts on no team, which 403s on team-scoped calls) — both
 print as the command's last lines rather than being silently skipped.
 
+Once onboarded, claiming a ticket and reading one go through different
+servers. `linear-official`'s `save_issue` takes a `delegate` parameter
+that sets the field this project's claim convention depends on.
+`linear-full` and `linear` (both `@tacticlaunch/mcp-linear`) expose
+`assigneeId` on `updateIssue` and nothing else — no `delegateId` — and
+their `getCustomFields` returns saved-view filters, not field
+definitions, so the `delegate` field can't be discovered from those two
+servers at all. `linear-official` also truncates issue descriptions
+around 500 characters with no signal that it happened. The working
+split: claim with `linear-official`, read with `linear-full`. Two
+agents on the same fleet lost time to this independently within the
+same week (see `docs/reports/2026-09-15-jupiter-onboarding-feedback.md`).
+
 `pennon onboard-hook <name>` wires this to Claude Code's `SessionStart`
 hook so an already-onboarded worktree refreshes its identity's token
 automatically: debounces (12h default, keyed per identity — a
