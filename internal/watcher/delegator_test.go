@@ -35,7 +35,10 @@ func TestLinearDelegator_Delegate(t *testing.T) {
 			t.Errorf("scope = %q, want app:mentionable,app:assignable", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"tok-abc","token_type":"Bearer","expires_in":2591999,"scope":"app:mentionable,app:assignable"}`))
+		// Linear's response scope is space-separated even though the
+		// request field is comma-separated (confirmed live 2026-09-27) —
+		// this fixture mirrors that, not the request's own delimiter.
+		_, _ = w.Write([]byte(`{"access_token":"tok-abc","token_type":"Bearer","expires_in":2591999,"scope":"app:mentionable app:assignable"}`))
 	}))
 	defer tokenSrv.Close()
 
@@ -152,6 +155,114 @@ func TestLinearDelegator_VerifyToken(t *testing.T) {
 	}
 	if !strings.Contains(queryBody, "viewer") {
 		t.Errorf("request body = %q, missing a viewer query", queryBody)
+	}
+}
+
+func TestLinearDelegator_MintToken_MissingGrantedScope(t *testing.T) {
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Granted narrower than requested — write scope silently dropped.
+		_, _ = w.Write([]byte(`{"access_token":"tok-abc","scope":"read write"}`))
+	}))
+	defer tokenSrv.Close()
+
+	d := LinearDelegator{TokenURL: tokenSrv.URL, Scope: "read,write,initiative:read", Log: discardLogger()}
+	_, err := d.MintToken(context.Background(), Specialist{ClientID: "c", ClientSecret: "s"})
+	if err == nil {
+		t.Fatal("expected an error when Linear grants less than what was requested")
+	}
+	if !strings.Contains(err.Error(), "initiative:read") {
+		t.Errorf("error = %q, want it to name the missing scope initiative:read", err)
+	}
+}
+
+func TestLinearDelegator_MintToken_EmptyGrantedScopeTrustsRequest(t *testing.T) {
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// No scope field at all — RFC 6749 §5.1 permits this when granted
+		// equals requested. Must not be treated as "granted nothing."
+		_, _ = w.Write([]byte(`{"access_token":"tok-abc"}`))
+	}))
+	defer tokenSrv.Close()
+
+	d := LinearDelegator{TokenURL: tokenSrv.URL, Scope: "read,write", Log: discardLogger()}
+	token, err := d.MintToken(context.Background(), Specialist{ClientID: "c", ClientSecret: "s"})
+	if err != nil {
+		t.Fatalf("MintToken: %v", err)
+	}
+	if token != "tok-abc" {
+		t.Errorf("token = %q, want tok-abc", token)
+	}
+}
+
+func TestMissingScopes(t *testing.T) {
+	cases := []struct {
+		name      string
+		requested string
+		granted   string
+		want      []string
+	}{
+		{"comma vs space delimiters, all present", "app:mentionable,app:assignable", "app:assignable app:mentionable", nil},
+		{"empty granted trusts the request", "read,write", "", nil},
+		{"real gap", "read,write,initiative:read", "read write", []string{"initiative:read"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := missingScopes(c.requested, c.granted)
+			if len(got) != len(c.want) {
+				t.Fatalf("missingScopes(%q, %q) = %v, want %v", c.requested, c.granted, got, c.want)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Errorf("missingScopes(%q, %q) = %v, want %v", c.requested, c.granted, got, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestLinearDelegator_VerifyPrincipal(t *testing.T) {
+	var authHeader, queryBody string
+
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+		queryBody = string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"user":{"id":"user-justin","name":"Justin","email":"justin@justinstimatze.com"}}}`))
+	}))
+	defer apiSrv.Close()
+
+	d := LinearDelegator{APIURL: apiSrv.URL, Log: discardLogger()}
+	viewer, err := d.VerifyPrincipal(context.Background(), "tok-xyz", "user-justin")
+	if err != nil {
+		t.Fatalf("VerifyPrincipal: %v", err)
+	}
+	if viewer.ID != "user-justin" {
+		t.Errorf("viewer.ID = %q, want user-justin", viewer.ID)
+	}
+	if authHeader != "Bearer tok-xyz" {
+		t.Errorf("Authorization header = %q, want Bearer tok-xyz", authHeader)
+	}
+	if !strings.Contains(queryBody, "user-justin") {
+		t.Errorf("request body = %q, missing the queried user id", queryBody)
+	}
+}
+
+func TestLinearDelegator_VerifyPrincipal_NotFound(t *testing.T) {
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"user":null}}`))
+	}))
+	defer apiSrv.Close()
+
+	d := LinearDelegator{APIURL: apiSrv.URL, Log: discardLogger()}
+	_, err := d.VerifyPrincipal(context.Background(), "tok-xyz", "user-does-not-exist")
+	if err == nil {
+		t.Fatal("expected an error when the user id doesn't resolve")
 	}
 }
 

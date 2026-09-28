@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -58,6 +59,14 @@ type LinearDelegator struct {
 
 type tokenResponse struct {
 	AccessToken string `json:"access_token"`
+	// Scope is Linear's own record of what actually got granted —
+	// space-separated (OAuth-standard); the request field is
+	// comma-separated. Confirmed live 2026-09-27: Linear always returns
+	// this, even when it matches the request exactly. RFC 6749 §5.1 lets
+	// a provider omit it when granted == requested, so MintToken treats
+	// an empty value here as "no information, trust the request" rather
+	// than "zero scopes granted."
+	Scope string `json:"scope,omitempty"`
 }
 
 type graphQLError struct {
@@ -147,7 +156,33 @@ func (d LinearDelegator) MintToken(ctx context.Context, specialist Specialist) (
 	if tr.AccessToken == "" {
 		return "", fmt.Errorf("token response carried no access_token: %s", body)
 	}
+	if missing := missingScopes(scope, tr.Scope); len(missing) > 0 {
+		return "", fmt.Errorf("requested scope %q but Linear granted %q — missing %s (see docs/ARCHITECTURE.md \"Agent onboarding\")", scope, tr.Scope, strings.Join(missing, ", "))
+	}
 	return tr.AccessToken, nil
+}
+
+// missingScopes reports which comma-separated entries in requested don't
+// appear in granted (space-separated, Linear's own response format — the
+// two fields use different delimiters, so each is split on its own before
+// comparing as sets). An empty granted string means Linear didn't return
+// one at all, which RFC 6749 §5.1 permits when it matches the request
+// exactly — treated as "nothing missing," not "everything missing".
+func missingScopes(requested, granted string) []string {
+	if granted == "" {
+		return nil
+	}
+	have := make(map[string]bool)
+	for _, s := range strings.Fields(granted) {
+		have[s] = true
+	}
+	var missing []string
+	for _, s := range strings.Split(requested, ",") {
+		if s != "" && !have[s] {
+			missing = append(missing, s)
+		}
+	}
+	return missing
 }
 
 // VerifyToken confirms a token actually works before it gets wired into
@@ -205,6 +240,68 @@ func (d LinearDelegator) VerifyToken(ctx context.Context, token string) (Viewer,
 		return Viewer{}, fmt.Errorf("decode viewer from graphql response: %w", err)
 	}
 	return data.Viewer, nil
+}
+
+// VerifyPrincipal confirms a Linear user id actually resolves, using the
+// calling identity's own token — same shape as VerifyToken, but resolving
+// a named user rather than the token's own viewer. Exists so a stale or
+// mistyped principal user id in principals.json (internal/onboard) fails
+// loudly at onboard time instead of poisoning whatever env var a consumer
+// later reads it from (see docs/ARCHITECTURE.md "Trust model").
+func (d LinearDelegator) VerifyPrincipal(ctx context.Context, token, userID string) (Viewer, error) {
+	apiURL := d.APIURL
+	if apiURL == "" {
+		apiURL = defaultAPIURL
+	}
+
+	const query = `query($id: String!) { user(id: $id) { id name email } }`
+	payload, err := json.Marshal(map[string]any{
+		"query":     query,
+		"variables": map[string]string{"id": userID},
+	})
+	if err != nil {
+		return Viewer{}, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payload))
+	if err != nil {
+		return Viewer{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := d.client().Do(req)
+	if err != nil {
+		return Viewer{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return Viewer{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Viewer{}, fmt.Errorf("graphql endpoint returned %d: %s", resp.StatusCode, body)
+	}
+
+	var gr graphQLResponse
+	if err := json.Unmarshal(body, &gr); err != nil {
+		return Viewer{}, fmt.Errorf("decode graphql response: %w", err)
+	}
+	if len(gr.Errors) > 0 {
+		return Viewer{}, fmt.Errorf("graphql error: %s", gr.Errors[0].Message)
+	}
+
+	var data struct {
+		User Viewer `json:"user"`
+	}
+	if err := json.Unmarshal(gr.Data, &data); err != nil {
+		return Viewer{}, fmt.Errorf("decode user from graphql response: %w", err)
+	}
+	if data.User.ID == "" {
+		return Viewer{}, fmt.Errorf("user %q not found", userID)
+	}
+	return data.User, nil
 }
 
 func (d LinearDelegator) createSession(ctx context.Context, token, issueID string) error {

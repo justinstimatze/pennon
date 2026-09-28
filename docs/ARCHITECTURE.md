@@ -255,6 +255,37 @@ this existed — that worktree has `ETTLE_ME` set but not
 `PENNON_IDENTITY`, and gets no protection from this guard until its next
 `onboard` run declares it.
 
+A minted token's scope is `app:mentionable,app:assignable,read,write,
+initiative:read,initiative:write` — the last two added after a fleet
+report found `list_projects(initiative: …)` silently returning `[]`
+without them, indistinguishable from "no projects." `MintToken`
+compares Linear's granted `scope` (space-separated in the response,
+unlike the comma-separated request field) against what was requested
+and fails loudly if any is missing, rather than handing back a token
+that silently can't do what the caller assumes.
+
+`onboard` also patches `linear-strict` — a sibling MCP server some
+worktrees run for ticket-hygiene enforcement — into the same
+`env.LINEAR_API_TOKEN` group as `linear-notifications`/`linear-full`,
+closing a gap `linear-strict`'s own `HANDOFF.md` had tracked as waiting
+on pennon: it reads the token from its process environment and was
+never in that alias list before.
+
+An identity named `<agent>@<human>` (see "Identity granularity") gets
+one more thing wired: `principals.json` (default
+`~/.config/pennon/principals.json`, override with `PENNON_PRINCIPALS`)
+maps the human half to a `Principal` — their Linear user id, and
+optionally a read-scoped inbox token. `onboard` looks up the identity's
+human, verifies the principal's user id against a live Linear query
+(failing loudly on a bad or stale id rather than wiring it anywhere),
+and patches `env.LINEAR_PRINCIPAL_ID`/`env.LINEAR_PRINCIPAL_TOKEN` onto
+`linear-strict`. No entry for the human is not an error — most
+identities never need one — and prints a warning rather than failing
+onboarding. A specialist or any identity with no `@` in its name has no
+principal by construction and this step prints nothing. See "Trust
+model" for what this data is for and what pennon deliberately doesn't
+do with it.
+
 ## Dependency on mcp-dispatch
 
 [mcp-dispatch](https://github.com/justinstimatze/mcp-dispatch) is the
@@ -364,6 +395,22 @@ specialist identity is later revoked or demoted, its past sign-offs
 stand exactly as posted until Linear's own token expiry (documented as
 up to 30 days) — re-reviewing that history is a manual call for
 whoever consumes the verdict.
+
+A principal is data pennon carries and verifies; enforcing anything on
+top of it is a consuming tool's job — the same boundary `Policy`'s doc
+comment already draws in `internal/watcher/gate.go`. Linear's own agent
+guidance only requires checking `Issue.delegate` is unset before
+self-delegating; a stricter rule (claim only if `assignee` is the
+identity's own principal or unassigned) is policy layered on top, and it
+belongs in whatever tool acts on a claim — `linear-strict`'s `claim`
+tool, not pennon. `env.LINEAR_PRINCIPAL_TOKEN`, when set, is a
+real blast-radius tradeoff worth stating outright rather than folding
+into the same sentence as the per-agent credentials above: it copies a
+human's own broad-read credential into a plaintext `env` block in every
+worktree that human has agent identities in. That's consistent with this
+project's existing trust model — installing an identity under someone's
+account is already the vouching act — but it's a real multiplication of
+where that credential lives, not a free addition.
 
 ## Adoption principle
 

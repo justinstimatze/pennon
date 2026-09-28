@@ -137,6 +137,7 @@ func TestPatchMCPConfig_PatchesEveryAliasPresent(t *testing.T) {
   "mcpServers": {
     "linear-notifications": {"env": {"LINEAR_API_TOKEN": "stale"}},
     "linear-full": {"env": {"LINEAR_API_TOKEN": "stale"}},
+    "linear-strict": {"env": {"LINEAR_API_TOKEN": "stale"}},
     "linear": {"headers": {"Authorization": "Bearer stale"}},
     "linear-official": {"headers": {"Authorization": "Bearer stale"}}
   }
@@ -156,7 +157,7 @@ func TestPatchMCPConfig_PatchesEveryAliasPresent(t *testing.T) {
 	}
 	servers := cfg["mcpServers"].(map[string]any)
 
-	for _, name := range []string{"linear-notifications", "linear-full"} {
+	for _, name := range []string{"linear-notifications", "linear-full", "linear-strict"} {
 		entry := servers[name].(map[string]any)
 		if got := entry["env"].(map[string]any)["LINEAR_API_TOKEN"]; got != "fresh" {
 			t.Errorf("%s token = %v, want fresh", name, got)
@@ -218,6 +219,118 @@ func TestPatchMCPConfig_MissingServerEntriesWarnButDoNotError(t *testing.T) {
 	}
 	if len(result.Warnings) != 2 {
 		t.Errorf("Warnings = %v, want 2 (linear and linear-notifications both missing)", result.Warnings)
+	}
+}
+
+func TestPatchLinearStrictPrincipal_SetsBothEnvVars(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir, ".mcp.json", `{
+  "mcpServers": {
+    "linear-strict": {"env": {"LINEAR_API_TOKEN": "tok"}}
+  }
+}`)
+
+	result, err := PatchLinearStrictPrincipal(path, Principal{UserID: "user-justin", InboxToken: "inbox-tok"})
+	if err != nil {
+		t.Fatalf("PatchLinearStrictPrincipal: %v", err)
+	}
+	if !result.Changed {
+		t.Error("Changed = false, want true")
+	}
+
+	var cfg map[string]any
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	env := cfg["mcpServers"].(map[string]any)["linear-strict"].(map[string]any)["env"].(map[string]any)
+	if got := env["LINEAR_PRINCIPAL_ID"]; got != "user-justin" {
+		t.Errorf("LINEAR_PRINCIPAL_ID = %v, want user-justin", got)
+	}
+	if got := env["LINEAR_PRINCIPAL_TOKEN"]; got != "inbox-tok" {
+		t.Errorf("LINEAR_PRINCIPAL_TOKEN = %v, want inbox-tok", got)
+	}
+}
+
+func TestPatchLinearStrictPrincipal_OmitsTokenWhenEmpty(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir, ".mcp.json", `{
+  "mcpServers": {
+    "linear-strict": {"env": {"LINEAR_API_TOKEN": "tok"}}
+  }
+}`)
+
+	if _, err := PatchLinearStrictPrincipal(path, Principal{UserID: "user-mercury"}); err != nil {
+		t.Fatalf("PatchLinearStrictPrincipal: %v", err)
+	}
+
+	var cfg map[string]any
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	env := cfg["mcpServers"].(map[string]any)["linear-strict"].(map[string]any)["env"].(map[string]any)
+	if got := env["LINEAR_PRINCIPAL_ID"]; got != "user-mercury" {
+		t.Errorf("LINEAR_PRINCIPAL_ID = %v, want user-mercury", got)
+	}
+	if _, ok := env["LINEAR_PRINCIPAL_TOKEN"]; ok {
+		t.Errorf("LINEAR_PRINCIPAL_TOKEN should be absent when InboxToken is empty, got %v", env["LINEAR_PRINCIPAL_TOKEN"])
+	}
+}
+
+func TestPatchLinearStrictPrincipal_MissingServerWarnsNotFails(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir, ".mcp.json", `{"mcpServers": {"unrelated": {"type": "stdio"}}}`)
+
+	result, err := PatchLinearStrictPrincipal(path, Principal{UserID: "user-justin"})
+	if err != nil {
+		t.Fatalf("PatchLinearStrictPrincipal: %v", err)
+	}
+	if result.Changed {
+		t.Error("Changed = true, want false — no linear-strict entry to patch")
+	}
+	if len(result.Warnings) != 1 {
+		t.Errorf("Warnings = %v, want exactly one", result.Warnings)
+	}
+}
+
+func TestPatchLinearStrictPrincipal_NoopWhenAlreadyCorrect(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFixture(t, dir, ".mcp.json", `{
+  "mcpServers": {
+    "linear-strict": {"env": {"LINEAR_PRINCIPAL_ID": "user-justin", "LINEAR_PRINCIPAL_TOKEN": "inbox-tok"}}
+  }
+}`)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := PatchLinearStrictPrincipal(path, Principal{UserID: "user-justin", InboxToken: "inbox-tok"})
+	if err != nil {
+		t.Fatalf("PatchLinearStrictPrincipal: %v", err)
+	}
+	if result.Changed {
+		t.Error("Changed = true, want false when both values already match")
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Error("file was rewritten despite being a no-op")
+	}
+
+	matches, _ := filepath.Glob(path + ".bak-*")
+	if len(matches) != 0 {
+		t.Errorf("no-op run should not create a backup, got %v", matches)
 	}
 }
 

@@ -174,8 +174,12 @@ func mintForIdentity(ctx context.Context, name string) (string, error) {
 	// its own name, not the narrower app:mentionable/app:assignable pair
 	// Delegate uses for the gate's specialist-review flow. Confirmed
 	// live 2026-09-11 (venus@justin): Linear grants all four scopes
-	// together with no separate consent step.
-	d := watcher.LinearDelegator{Log: log, Scope: "app:mentionable,app:assignable,read,write"}
+	// together with no separate consent step. initiative:read/write
+	// added 2026-09-27 after a field report found list_projects(initiative:)
+	// silently returns [] without them (see docs/ARCHITECTURE.md "Agent
+	// onboarding") — confirmed live against an existing OAuth Application
+	// (mars@justin) that all six scopes grant together the same way.
+	d := watcher.LinearDelegator{Log: log, Scope: "app:mentionable,app:assignable,read,write,initiative:read,initiative:write"}
 	token, err := d.MintToken(ctx, identity)
 	if err != nil {
 		return "", fmt.Errorf("mint token for %s: %w", name, err)
@@ -251,10 +255,71 @@ func runOnboard(args []string) error {
 		return fmt.Errorf(".mcp.json was updated but %s failed: %w — rerun `pennon onboard %s`, both patches are idempotent", settingsPath, settingsErr, name)
 	}
 
+	if err := wirePrincipal(ctx, name, token); err != nil {
+		return err
+	}
+
 	fmt.Println("\nstill manual:")
 	fmt.Println("  - reconnect: /mcp, pick linear and linear-notifications, Reconnect")
 	fmt.Println("  - team membership: check get_user \"me\" — if teams is empty, ask your Linear workspace admin to add you to one")
 	fmt.Println("  - shared record: this repo's CLAUDE.md/AGENTS.md, if it has one, is what every future session here inherits automatically — write standing operational conventions there instead of relaying them by hand each time")
+	return nil
+}
+
+// wirePrincipal records which human name's identity acts for, into the
+// one MCP server that reads it (see docs/ARCHITECTURE.md "Trust model").
+// A specialist or any identity with no "@" in its name has no principal
+// by construction and prints nothing — that's not a gap. An "@human"
+// identity with no matching principals.json entry warns, since that's
+// more likely an operator typo or unfinished setup than an intentional
+// choice. A principal entry that fails a live lookup fails loudly: a
+// stale or mistyped Linear user id would otherwise poison whatever
+// linear-strict does with it later, the same silent-failure shape these
+// fleet reports were about in the first place.
+func wirePrincipal(ctx context.Context, name, token string) error {
+	human, hasHuman := onboard.HumanFromIdentityName(name)
+	if !hasHuman {
+		return nil
+	}
+
+	path := os.Getenv("PENNON_PRINCIPALS")
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("PENNON_PRINCIPALS not set and couldn't resolve a home directory to default from: %w", err)
+		}
+		path = filepath.Join(home, ".config", "pennon", "principals.json")
+	}
+
+	principals, err := onboard.LoadPrincipals(path)
+	if err != nil {
+		return fmt.Errorf("load %s: %w", path, err)
+	}
+	principal, found := principals[human]
+	if !found {
+		fmt.Println("  principal: no entry for", human, "in principals.json — skipped (fine if none is configured yet)")
+		return nil
+	}
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	viewer, err := (watcher.LinearDelegator{Log: log}).VerifyPrincipal(ctx, token, principal.UserID)
+	if err != nil {
+		return fmt.Errorf("principals.json names %s as user id %q for %s, but that id failed a live lookup — fix the entry before this gets wired anywhere: %w", human, principal.UserID, name, err)
+	}
+	fmt.Printf("  principal: verified %s acts for %s (linear user %s, id %s)\n", name, human, viewer.Name, viewer.ID)
+
+	principalResult, err := onboard.PatchLinearStrictPrincipal(".mcp.json", principal)
+	for _, w := range principalResult.Warnings {
+		fmt.Println("  .mcp.json (principal):", w)
+	}
+	if err != nil {
+		return fmt.Errorf("wire principal into .mcp.json: %w", err)
+	}
+	if principalResult.Changed {
+		fmt.Println("  .mcp.json (principal): updated")
+	} else if len(principalResult.Warnings) == 0 {
+		fmt.Println("  .mcp.json (principal): already up to date")
+	}
 	return nil
 }
 

@@ -31,7 +31,11 @@ type PatchResult struct {
 // when none of a group's aliases exist at all.
 var (
 	// The token goes in env.LINEAR_API_TOKEN (a stdio server reading a PAT).
-	tokenEnvServers = []string{"linear-notifications", "linear-full"}
+	// linear-strict added 2026-09-27, closing a gap its own HANDOFF.md had
+	// tracked as waiting on pennon: it reads process.env.LINEAR_API_TOKEN
+	// directly (confirmed by reading linear-strict/src/config.ts) and was
+	// never in this list, so onboarding never wired it a token at all.
+	tokenEnvServers = []string{"linear-notifications", "linear-full", "linear-strict"}
 	// The token goes in headers.Authorization as a plain bearer.
 	bearerHeaderServers = []string{"linear", "linear-official"}
 )
@@ -122,6 +126,77 @@ func PatchMCPConfig(path, token string) (PatchResult, error) {
 		result.Warnings = append(result.Warnings, missingWarning(bearerHeaderServers))
 	}
 
+	if !dirty {
+		return result, nil
+	}
+
+	if err := backupFile(path, unixNow); err != nil {
+		return result, err
+	}
+
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return result, fmt.Errorf("marshal %s: %w", path, err)
+	}
+	if err := atomicWriteFile(path, append(out, '\n'), mode); err != nil {
+		return result, err
+	}
+	result.Changed = true
+	return result, nil
+}
+
+// PatchLinearStrictPrincipal wires which human an identity acts for into
+// the one server that reads it — linear-strict's own claim tool needs it
+// to refuse claiming a ticket assigned to someone else (see
+// docs/ARCHITECTURE.md "Trust model"). Unlike PatchMCPConfig's two groups
+// above, this targets exactly one server by name rather than a shape
+// several servers share — PrincipalUserID/InboxToken are linear-strict's
+// own concept; no other Linear MCP wrapper has a reason to read them.
+// Warns rather than fails when the linear-strict entry is absent — the
+// same "patches what's there" contract as PatchMCPConfig.
+func PatchLinearStrictPrincipal(path string, principal Principal) (PatchResult, error) {
+	var result PatchResult
+
+	mode := os.FileMode(0o600)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s does not exist yet — skipped", path))
+			return result, nil
+		}
+		return result, fmt.Errorf("read %s: %w", path, err)
+	}
+	if info, statErr := os.Stat(path); statErr == nil {
+		mode = info.Mode()
+	}
+
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return result, fmt.Errorf("parse %s: %w", path, err)
+	}
+
+	servers, _ := cfg["mcpServers"].(map[string]any)
+	entry, ok := servers["linear-strict"].(map[string]any)
+	if !ok {
+		result.Warnings = append(result.Warnings, `mcpServers "linear-strict" not found — skipped`)
+		return result, nil
+	}
+
+	env, _ := entry["env"].(map[string]any)
+	if env == nil {
+		env = map[string]any{}
+		entry["env"] = env
+	}
+
+	dirty := false
+	if env["LINEAR_PRINCIPAL_ID"] != principal.UserID {
+		env["LINEAR_PRINCIPAL_ID"] = principal.UserID
+		dirty = true
+	}
+	if principal.InboxToken != "" && env["LINEAR_PRINCIPAL_TOKEN"] != principal.InboxToken {
+		env["LINEAR_PRINCIPAL_TOKEN"] = principal.InboxToken
+		dirty = true
+	}
 	if !dirty {
 		return result, nil
 	}

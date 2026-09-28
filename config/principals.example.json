@@ -1,0 +1,6 @@
+{
+  "YOUR_HUMAN": {
+    "user_id": "YOUR_LINEAR_USER_ID",
+    "inbox_token": "OPTIONAL_READ_SCOPED_TOKEN_YOUR_HUMAN_AUTHORIZED_FOR_THEMSELF"
+  }
+}

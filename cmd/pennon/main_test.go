@@ -70,3 +70,52 @@ func TestMintForIdentity_AllowsDeclaredIdentity(t *testing.T) {
 		t.Errorf("declared-identity guard should not fire for the identity a worktree actually declared, got: %v", err)
 	}
 }
+
+func TestWirePrincipal_NoAtSignSkipsSilently(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	if err := wirePrincipal(context.Background(), "Code Reviewer Flint", "tok"); err != nil {
+		t.Errorf("wirePrincipal: %v, want nil for a specialist name with no @", err)
+	}
+}
+
+func TestWirePrincipal_NoEntryWarnsWithoutError(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	principalsPath := filepath.Join(dir, "principals.json")
+	if err := os.WriteFile(principalsPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PENNON_PRINCIPALS", principalsPath)
+
+	if err := wirePrincipal(context.Background(), "mercury@justin", "tok"); err != nil {
+		t.Errorf("wirePrincipal: %v, want nil when principals.json has no entry for the human", err)
+	}
+}
+
+func TestWirePrincipal_EntryFoundFailsLoudlyOnBadLookup(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	principalsPath := filepath.Join(dir, "principals.json")
+	fixture := `{"justin": {"user_id": "user-justin"}}`
+	if err := os.WriteFile(principalsPath, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PENNON_PRINCIPALS", principalsPath)
+
+	// An entry exists, so wirePrincipal attempts a live lookup — there's
+	// no real Linear credential behind this fixture, so it must fail
+	// loudly rather than silently skip. A bad or stale user id poisoning
+	// whatever reads it later is exactly the bug this function exists to
+	// prevent.
+	err := wirePrincipal(context.Background(), "venus@justin", "tok")
+	if err == nil {
+		t.Fatal("expected an error from the (fake) network call, not a clean success")
+	}
+	if !strings.Contains(err.Error(), "user-justin") {
+		t.Errorf("error %q should name the principal user id that failed to verify", err.Error())
+	}
+}
