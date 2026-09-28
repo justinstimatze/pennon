@@ -223,7 +223,8 @@ servers at all. `linear-official` also truncates issue descriptions
 around 500 characters with no signal that it happened. The working
 split: claim with `linear-official`, read with `linear-full`. Two
 agents on the same fleet lost time to this independently within the
-same week (see `docs/reports/2026-09-15-jupiter-onboarding-feedback.md`).
+same week — real field experience, kept as a local operational record
+rather than a file in this repo.
 
 `pennon onboard-hook <name>` wires this to Claude Code's `SessionStart`
 hook so an already-onboarded worktree refreshes its identity's token
