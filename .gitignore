@@ -20,6 +20,7 @@ coverage.*
 /config/*.json
 !/config/gate.example.json
 !/config/identities.example.json
+!/config/principals.example.json
 
 # OS / editor cruft
 .DS_Store
@@ -34,3 +35,6 @@ coverage.*
 
 # plancheck's own debug scratch output, regenerated per /check-plan run
 .plancheck-debug.json
+
+# field reports from real fleet use — operational record, not project docs
+/docs/reports/
