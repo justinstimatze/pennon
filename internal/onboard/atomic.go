@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 )
 
-// atomicWriteFile writes data to path via create-temp-in-same-dir →
+// AtomicWriteFile writes data to path via create-temp-in-same-dir →
 // write → chmod → close → rename, so an interruption (or a live Claude
 // Code session reading the file mid-write) never sees a half-written or
 // truncated file — ported from be-my-geminis' cmd/bmg/atomic.go, which
@@ -22,7 +22,7 @@ import (
 // else rewrites path between the caller's read and this write, that
 // update is silently lost under the caller's version. The backup file
 // callers write before calling this is the recovery path for that case.
-func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
+func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("atomic write: mkdir %s: %w", dir, err)
@@ -55,7 +55,7 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 }
 
 // backupFile copies path to a `.bak-<unixtime>` sibling before it gets
-// mutated — the recovery path for the race atomicWriteFile doesn't
+// mutated — the recovery path for the race AtomicWriteFile doesn't
 // serialize against. A no-op (not an error) when path doesn't exist yet,
 // since there's nothing to preserve.
 func backupFile(path string, now func() int64) error {

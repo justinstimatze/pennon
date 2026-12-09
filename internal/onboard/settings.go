@@ -62,7 +62,7 @@ func PatchSettingsLocal(path, name string) (PatchResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("marshal %s: %w", path, err)
 	}
-	if err := atomicWriteFile(path, append(out, '\n'), mode); err != nil {
+	if err := AtomicWriteFile(path, append(out, '\n'), mode); err != nil {
 		return result, err
 	}
 	result.Changed = true
